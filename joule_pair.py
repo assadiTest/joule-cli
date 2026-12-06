@@ -3,12 +3,18 @@ import asyncio
 from bleak import BleakScanner
 from joule_ble import JouleClient
 from joule_auth import save_auth
+from joule_config import load_address
 
-ADDRESS = "<BT_MAC>"
 
 async def main():
+    try:
+        address = load_address()
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"Configuration error: {exc}")
+        return
+    
     device = await BleakScanner.find_device_by_address(
-        ADDRESS, timeout=20
+        address, timeout=20
     )
 
     if device is None:
