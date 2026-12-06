@@ -42,6 +42,60 @@ def show_status(state):
 
 
 
+def show_live_status(state, phase, remaining=None):
+    """Render a live Joule monitoring screen."""
+
+    import os
+
+    os.system("clear")
+
+    bath = state.bath_temp_c
+    target = state.target_temp_c
+    heater = state.heater_temp_c
+
+    print("=" * 42)
+    print("          JOULE LIVE MONITOR")
+    print("=" * 42)
+
+    print(f"\nPhase:                 {phase}")
+
+    print(
+        f"Water temperature:     "
+        f"{bath:.1f} °C" if bath is not None
+        else "Water temperature:     --"
+    )
+
+    print(
+        f"Target temperature:    "
+        f"{target:.1f} °C" if target is not None
+        else "Target temperature:    --"
+    )
+
+    print(
+        f"Heater temperature:    "
+        f"{heater:.1f} °C" if heater is not None
+        else "Heater temperature:    --"
+    )
+
+    print(
+        f"Circulation pump:      "
+        f"{state.motor_rpm} RPM" if state.motor_rpm is not None
+        else "Circulation pump:      --"
+    )
+
+    if remaining is not None:
+        hours, remainder = divmod(remaining, 3600)
+        minutes, seconds = divmod(remainder, 60)
+
+        print(
+            f"\nCooking time remaining: "
+            f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        )
+
+    print("\nPress Ctrl+C to interrupt.")
+    print("=" * 42)
+
+
 async def run_cooking_timer(client, duration_seconds):
     """Manage a software cooking timer for the original ChefSteps Joule."""
 
@@ -51,26 +105,30 @@ async def run_cooking_timer(client, duration_seconds):
     # Wait until the device actually enters the cooking state.
     while True:
         if not client.is_connected:
-            raise RuntimeError(
-                "Bluetooth disconnected before cooking started. "
-                "Timer was not started."
-            )
-
+            raise RuntimeError("Bluetooth disconnected.")
+    
         state = client.state
-        step = getattr(state.program_step, "value", str(state.program_step))
-        step = step.lower()
-
+    
+        step = getattr(
+            state.program_step,
+            "value",
+            str(state.program_step)
+        ).lower()
+    
         if state.has_error:
             raise RuntimeError(
-                f"Joule reported an error: {state.error_state}"
+                f"Joule error: {state.error_state}"
             )
-
+    
+        show_live_status(
+            state,
+            phase="Preheating"
+        )
+    
         if step == "cooking":
             break
-
+    
         await asyncio.sleep(1)
-
-    print("\nCooking started! Timer is running.")
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + duration_seconds
@@ -95,10 +153,10 @@ async def run_cooking_timer(client, duration_seconds):
             hours, remainder = divmod(remaining, 3600)
             minutes, seconds = divmod(remainder, 60)
 
-            print(
-                f"\rRemaining: {hours:02d}:{minutes:02d}:{seconds:02d}",
-                end="",
-                flush=True
+            show_live_status(
+                state,
+                phase="Cooking",
+                remaining=remaining
             )
 
             if remaining <= 0:
@@ -123,7 +181,6 @@ async def run_cooking_timer(client, duration_seconds):
             print(f"WARNING: Could not stop Joule: {exc}")
 
         raise
-
 
 async def run_command(args):
     auth = load_auth()
