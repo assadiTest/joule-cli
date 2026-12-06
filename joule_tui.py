@@ -57,7 +57,6 @@ class JouleMonitor(App):
         yield Static("JOULE | Connecting...", id="status")
         yield Static("Waiting for telemetry...", id="stats")
         yield PlotextPlot(id="temperature_plot")
-        yield Footer()
 
         yield Vertical(
             PlotextPlot(id="temperature_plot"),
@@ -210,25 +209,27 @@ class JouleMonitor(App):
 
         return f"~{self.format_duration(int(minutes * 60))}"
 
+    
     def update_graph(self, state):
         if not self.history:
             return
-
+    
         plot = self.query_one("#temperature_plot")
         plt = plot.plt
-
+    
         timestamps = [sample[0] for sample in self.history]
-        temperatures = [sample[1] for sample in self.history]
-
+        temperatures = [round(sample[1], 2) for sample in self.history]
+    
         start = timestamps[0]
-
+    
+        # Numeric seconds internally; avoids Plotext date parsing.
         x = [
-            (timestamp - start) / 60
+            int(timestamp - start)
             for timestamp in timestamps
         ]
-
+    
         plt.clear_data()
-
+    
         plt.plot(
             x,
             temperatures,
@@ -236,19 +237,39 @@ class JouleMonitor(App):
             marker="braille"
         )
 
+        max_time = max(x) if x else 0
+
+        tick_count = min(6, max_time + 1)
+        
+        if tick_count > 1:
+            ticks = [
+                int(i * max_time / (tick_count - 1))
+                for i in range(tick_count)
+            ]
+        
+            labels = [
+                self.format_duration(tick)
+                for tick in ticks
+            ]
+        
+            plt.xticks(ticks, labels)
+        else:
+            plt.xticks([0], ["00:00:00"])
+    
         if state.target_temp_c is not None:
             plt.plot(
                 x,
-                [state.target_temp_c] * len(x),
+                [round(state.target_temp_c, 2)] * len(x),
                 label="Target",
                 marker="braille"
             )
-
+    
         plt.title("Joule water temperature")
-        plt.xlabel("Minutes")
+        plt.xlabel("Elapsed time")
         plt.ylabel("Temperature °C")
-
+    
         plot.refresh()
+    
 
     async def action_stop_cooking(self) -> None:
         await self.stop_joule()
