@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import sys
+import re
 import warnings
 
 from bleak import BleakScanner
@@ -38,6 +39,90 @@ def show_status(state):
     print(f"Target temperature: {target}")
     print(f"Program state:     {step}")
     print(f"Low water:         {state.low_water}")
+
+
+
+async def run_cooking_timer(client, duration_seconds):
+    """Manage a software cooking timer for the original ChefSteps Joule."""
+
+    print("\nWaiting for Joule to enter cooking mode...")
+    print("The countdown starts when the device reports COOKING.")
+
+    # Wait until the device actually enters the cooking state.
+    while True:
+        if not client.is_connected:
+            raise RuntimeError(
+                "Bluetooth disconnected before cooking started. "
+                "Timer was not started."
+            )
+
+        state = client.state
+        step = getattr(state.program_step, "value", str(state.program_step))
+        step = step.lower()
+
+        if state.has_error:
+            raise RuntimeError(
+                f"Joule reported an error: {state.error_state}"
+            )
+
+        if step == "cooking":
+            break
+
+        await asyncio.sleep(1)
+
+    print("\nCooking started! Timer is running.")
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + duration_seconds
+
+    try:
+        while True:
+            if not client.is_connected:
+                raise RuntimeError(
+                    "Bluetooth disconnected during cooking. "
+                    "Automatic stop could not be guaranteed!"
+                )
+
+            state = client.state
+
+            if state.has_error:
+                raise RuntimeError(
+                    f"Joule reported an error: {state.error_state}"
+                )
+
+            remaining = max(0, int(deadline - loop.time()))
+
+            hours, remainder = divmod(remaining, 3600)
+            minutes, seconds = divmod(remainder, 60)
+
+            print(
+                f"\rRemaining: {hours:02d}:{minutes:02d}:{seconds:02d}",
+                end="",
+                flush=True
+            )
+
+            if remaining <= 0:
+                break
+
+            await asyncio.sleep(min(1, remaining))
+
+        print("\n\nCooking time completed!")
+        print("Stopping Joule...")
+
+        await client.stop_cook()
+
+        print("Joule stopped successfully.")
+
+    except asyncio.CancelledError:
+        print("\nTimer interrupted. Attempting to stop Joule...")
+
+        try:
+            await asyncio.wait_for(client.stop_cook(), timeout=10)
+            print("Joule stop command accepted.")
+        except Exception as exc:
+            print(f"WARNING: Could not stop Joule: {exc}")
+
+        raise
 
 
 async def run_command(args):
@@ -100,11 +185,17 @@ async def run_command(args):
                 return 0
 
             await client.start_cook(
-                target_temp_c=args.temperature
+                target_temp_c=args.temperature,
+                cook_time_seconds=args.time
             )
-
+            
             print("Start command accepted.")
-            await asyncio.sleep(2)
+            
+            if args.time > 0:
+                await run_cooking_timer(client, args.time)
+            else:
+                await asyncio.sleep(2)
+            
             show_status(client.state)
 
         elif args.command == "temperature":
@@ -150,6 +241,31 @@ async def run_command(args):
         if client.is_connected:
             await client.disconnect()
 
+def parse_duration(value):
+    """Parse durations such as 90m, 2h, or 1h30m into seconds."""
+    if not value:
+        return 0
+
+    pattern = r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?"
+    match = re.fullmatch(pattern, value.strip().lower())
+
+    if not match or not any(match.groups()):
+        raise argparse.ArgumentTypeError(
+            "Invalid duration. Examples: 90m, 2h, 1h30m"
+        )
+
+    hours, minutes, seconds = (
+        int(part or 0) for part in match.groups()
+    )
+
+    total = hours * 3600 + minutes * 60 + seconds
+
+    if total <= 0:
+        raise argparse.ArgumentTypeError(
+            "Duration must be greater than zero"
+        )
+
+    return total
 
 def main():
     parser = argparse.ArgumentParser(
@@ -171,6 +287,7 @@ def main():
     sub.add_parser("status", help="Show current Joule status")
     
     start = sub.add_parser("start", help="Start heating")
+
     start.add_argument(
         "--temperature",
         type=float,
@@ -178,6 +295,12 @@ def main():
         help="Target temperature in Celsius"
     )
     
+    start.add_argument(
+        "--time",
+        type=parse_duration,
+        default=0,
+        help="Cooking duration (e.g. 90m, 2h, 1h30m)"
+    )
     temperature = sub.add_parser(
         "temperature",
         help="Change temperature while cooking"
