@@ -10,6 +10,7 @@ from bleak import BleakScanner
 from joule_ble import JouleClient
 from joule_auth import load_auth
 from joule_config import load_address
+from joule_tui import run_monitor
 
 warnings.filterwarnings(
     "ignore",
@@ -243,17 +244,30 @@ async def run_command(args):
 
             await client.start_cook(
                 target_temp_c=args.temperature,
-                cook_time_seconds=args.time
+                cook_time_seconds=0
             )
             
             print("Start command accepted.")
             
-            if args.time > 0:
-                await run_cooking_timer(client, args.time)
+            if args.tui:
+                await run_monitor(
+                    client,
+                    duration_seconds=args.time
+                )
             else:
-                await asyncio.sleep(2)
+                if args.time > 0:
+                    await run_cooking_timer(client, args.time)
+                else:
+                    await asyncio.sleep(2)
+                    show_status(client.state)
             
-            show_status(client.state)
+            print("Start command accepted.")
+            
+            # Launch the TUI using the existing Bluetooth connection.
+            await run_monitor(
+                client,
+                duration_seconds=args.time
+            )
 
         elif args.command == "temperature":
             step = state.program_step
@@ -357,6 +371,12 @@ def main():
         type=parse_duration,
         default=0,
         help="Cooking duration (e.g. 90m, 2h, 1h30m)"
+    )
+
+    start.add_argument(
+        "--tui",
+        action="store_true",
+        help="Use the interactive terminal dashboard"
     )
     temperature = sub.add_parser(
         "temperature",
